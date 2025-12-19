@@ -1,0 +1,4 @@
+*.txt
+*.zst
+build
+.vscode
