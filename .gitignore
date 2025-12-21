@@ -2,3 +2,4 @@
 *.zst
 build
 .vscode
+.json

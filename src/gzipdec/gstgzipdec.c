@@ -5,12 +5,14 @@
 #include <gst/gst.h>
 #include <zlib.h>
 
+/* Element instance structure */
 typedef struct _GstGzipDec {
     GstElement parent;
 
     GstPad *sinkpad;
     GstPad *srcpad;
 
+    /* zlib decompression state */
     z_stream zstream;
     gboolean initialized;
 } GstGzipDec;
@@ -21,6 +23,7 @@ typedef struct _GstGzipDecClass {
 
 G_DEFINE_TYPE(GstGzipDec, gst_gzip_dec, GST_TYPE_ELEMENT)
 
+/* Static pad templates: one sink and one source, always present */
 static GstStaticPadTemplate sink_template =
 GST_STATIC_PAD_TEMPLATE(
     "sink",
@@ -37,12 +40,14 @@ GST_STATIC_PAD_TEMPLATE(
     GST_STATIC_CAPS("application/octet-stream")
 );
 
+/* Decompresses input data incrementally using the zlib streaming API.
+ * A single input buffer may produce multiple output buffers. */
 static GstFlowReturn
 gst_gzip_dec_process_input(GstGzipDec *self, GstMapInfo *in_map)
 {
     GstFlowReturn flow = GST_FLOW_OK;
 
-    self->zstream.next_in = in_map->data;
+    self->zstream.next_in  = in_map->data;
     self->zstream.avail_in = in_map->size;
 
     while (self->zstream.avail_in > 0) {
@@ -60,9 +65,10 @@ gst_gzip_dec_process_input(GstGzipDec *self, GstMapInfo *in_map)
             return GST_FLOW_ERROR;
         }
 
-        self->zstream.next_out = out_map.data;
+        self->zstream.next_out  = out_map.data;
         self->zstream.avail_out = out_map.size;
 
+        /* Perform streaming decompression */
         ret = inflate(&self->zstream, Z_NO_FLUSH);
 
         if (ret != Z_OK && ret != Z_STREAM_END) {
@@ -97,11 +103,14 @@ gst_gzip_dec_process_input(GstGzipDec *self, GstMapInfo *in_map)
     return flow;
 }
 
+/* Chain function: maps the incoming buffer and feeds it to the
+ * streaming gzip decompressor */
 static GstFlowReturn
 gst_gzip_dec_chain(GstPad *pad,
                    GstObject *parent,
                    GstBuffer *buffer)
 {
+    (void) pad;  /* Unused */
     GstGzipDec *self = (GstGzipDec *) parent;
     GstMapInfo in_map;
     GstFlowReturn flow;
@@ -117,6 +126,8 @@ gst_gzip_dec_chain(GstPad *pad,
     return flow;
 }
 
+/* Handle control events.
+ * FLUSH_STOP resets the decompression state to allow decoding a new stream. */
 static gboolean
 gst_gzip_dec_sink_event(GstPad *pad,
                         GstObject *parent,
@@ -126,7 +137,8 @@ gst_gzip_dec_sink_event(GstPad *pad,
 
     switch (GST_EVENT_TYPE(event)) {
     case GST_EVENT_FLUSH_STOP:
-        inflateReset(&self->zstream);
+        if (self->initialized)
+            inflateReset(&self->zstream);
         return gst_pad_push_event(self->srcpad, event);
 
     case GST_EVENT_EOS:
@@ -137,11 +149,13 @@ gst_gzip_dec_sink_event(GstPad *pad,
     }
 }
 
+/* Initialize the gzip decompression context.
+ * inflateInit2() with 16 + MAX_WBITS enables gzip header handling. */
 static gboolean
 gst_gzip_dec_start(GstGzipDec *self)
 {
     self->zstream.zalloc = Z_NULL;
-    self->zstream.zfree = Z_NULL;
+    self->zstream.zfree  = Z_NULL;
     self->zstream.opaque = Z_NULL;
 
     if (inflateInit2(&self->zstream, 16 + MAX_WBITS) != Z_OK)
@@ -151,6 +165,7 @@ gst_gzip_dec_start(GstGzipDec *self)
     return TRUE;
 }
 
+/* Release decompression resources */
 static void
 gst_gzip_dec_stop(GstGzipDec *self)
 {
@@ -160,10 +175,46 @@ gst_gzip_dec_stop(GstGzipDec *self)
     }
 }
 
+/* Tie start/stop to the element state machine */
+static GstStateChangeReturn
+gst_gzip_dec_change_state(GstElement *element,
+                          GstStateChange transition)
+{
+    GstGzipDec *self = (GstGzipDec *) element;
+    GstStateChangeReturn ret;
+
+    switch (transition) {
+    case GST_STATE_CHANGE_NULL_TO_READY:
+        if (!gst_gzip_dec_start(self))
+            return GST_STATE_CHANGE_FAILURE;
+        break;
+    default:
+        break;
+    }
+
+    ret = GST_ELEMENT_CLASS(gst_gzip_dec_parent_class)
+              ->change_state(element, transition);
+
+    if (ret == GST_STATE_CHANGE_FAILURE)
+        return ret;
+
+    switch (transition) {
+    case GST_STATE_CHANGE_READY_TO_NULL:
+        gst_gzip_dec_stop(self);
+        break;
+    default:
+        break;
+    }
+
+    return ret;
+}
+
 static void
 gst_gzip_dec_class_init(GstGzipDecClass *klass)
 {
     GstElementClass *element_class = GST_ELEMENT_CLASS(klass);
+
+    element_class->change_state = gst_gzip_dec_change_state;
 
     gst_element_class_set_static_metadata(
         element_class,
@@ -196,10 +247,9 @@ gst_gzip_dec_init(GstGzipDec *self)
 
     gst_element_add_pad(GST_ELEMENT(self), self->sinkpad);
     gst_element_add_pad(GST_ELEMENT(self), self->srcpad);
-
-    gst_gzip_dec_start(self);
 }
 
+/* Plugin entry point */
 static gboolean
 plugin_init(GstPlugin *plugin)
 {
@@ -222,5 +272,3 @@ GST_PLUGIN_DEFINE(
     PACKAGE,
     "https://example.com"
 )
-
-

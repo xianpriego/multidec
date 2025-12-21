@@ -5,12 +5,14 @@
 #include <gst/gst.h>
 #include <zstd.h>
 
+/* Element instance structure */
 typedef struct _GstZstdDec {
     GstElement parent;
 
     GstPad *sinkpad;
     GstPad *srcpad;
 
+    /* Streaming decompression context */
     ZSTD_DStream *dstream;
 } GstZstdDec;
 
@@ -20,6 +22,7 @@ typedef struct _GstZstdDecClass {
 
 G_DEFINE_TYPE(GstZstdDec, gst_zstd_dec, GST_TYPE_ELEMENT)
 
+/* Static pad templates: one sink and one source, always present */
 static GstStaticPadTemplate sink_template =
 GST_STATIC_PAD_TEMPLATE(
     "sink",
@@ -36,6 +39,8 @@ GST_STATIC_PAD_TEMPLATE(
     GST_STATIC_CAPS("application/octet-stream")
 );
 
+/* Decompresses input data incrementally using the libzstd streaming API.
+ * A single input buffer may produce multiple output buffers. */
 static GstFlowReturn
 gst_zstd_dec_process_input(GstZstdDec *self, ZSTD_inBuffer *input)
 {
@@ -90,6 +95,8 @@ gst_zstd_dec_process_input(GstZstdDec *self, ZSTD_inBuffer *input)
     return GST_FLOW_OK;
 }
 
+/* Chain function: maps the incoming buffer and feeds it to the streaming
+ * decompressor */
 static GstFlowReturn
 gst_zstd_dec_chain(GstPad *pad,
                    GstObject *parent,
@@ -99,6 +106,8 @@ gst_zstd_dec_chain(GstPad *pad,
     GstMapInfo in_map;
     GstFlowReturn flow;
     ZSTD_inBuffer input;
+
+    (void) pad;
 
     if (!gst_buffer_map(buffer, &in_map, GST_MAP_READ))
         return GST_FLOW_ERROR;
@@ -115,12 +124,16 @@ gst_zstd_dec_chain(GstPad *pad,
     return flow;
 }
 
+/* Handle control events.
+ * FLUSH_STOP resets the decompression context to start a new stream cleanly. */
 static gboolean
 gst_zstd_dec_sink_event(GstPad *pad,
                         GstObject *parent,
                         GstEvent *event)
 {
     GstZstdDec *self = (GstZstdDec *) parent;
+
+    (void) pad;
 
     switch (GST_EVENT_TYPE(event)) {
     case GST_EVENT_EOS:
@@ -136,6 +149,7 @@ gst_zstd_dec_sink_event(GstPad *pad,
     }
 }
 
+/* Initialize the streaming decompression context */
 static gboolean
 gst_zstd_dec_start(GstZstdDec *self)
 {
@@ -152,6 +166,7 @@ gst_zstd_dec_start(GstZstdDec *self)
     return TRUE;
 }
 
+/* Release decompression resources */
 static void
 gst_zstd_dec_stop(GstZstdDec *self)
 {
@@ -161,10 +176,45 @@ gst_zstd_dec_stop(GstZstdDec *self)
     }
 }
 
+/* State change handler: ties start/stop to the element lifecycle */
+static GstStateChangeReturn
+gst_zstd_dec_change_state(GstElement *element, GstStateChange transition)
+{
+    GstZstdDec *self = (GstZstdDec *) element;
+    GstStateChangeReturn ret;
+
+    switch (transition) {
+    case GST_STATE_CHANGE_NULL_TO_READY:
+        if (!gst_zstd_dec_start(self))
+            return GST_STATE_CHANGE_FAILURE;
+        break;
+    default:
+        break;
+    }
+
+    ret = GST_ELEMENT_CLASS(gst_zstd_dec_parent_class)
+              ->change_state(element, transition);
+
+    if (ret == GST_STATE_CHANGE_FAILURE)
+        return ret;
+
+    switch (transition) {
+    case GST_STATE_CHANGE_READY_TO_NULL:
+        gst_zstd_dec_stop(self);
+        break;
+    default:
+        break;
+    }
+
+    return ret;
+}
+
 static void
 gst_zstd_dec_class_init(GstZstdDecClass *klass)
 {
     GstElementClass *element_class = GST_ELEMENT_CLASS(klass);
+
+    element_class->change_state = gst_zstd_dec_change_state;
 
     gst_element_class_set_static_metadata(
         element_class,
@@ -197,10 +247,9 @@ gst_zstd_dec_init(GstZstdDec *self)
 
     gst_element_add_pad(GST_ELEMENT(self), self->sinkpad);
     gst_element_add_pad(GST_ELEMENT(self), self->srcpad);
-
-    gst_zstd_dec_start(self);
 }
 
+/* Plugin entry point */
 static gboolean
 plugin_init(GstPlugin *plugin)
 {

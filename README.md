@@ -1,27 +1,33 @@
+# multidec – GStreamer multi-format decompression plugin
 
----
+This repository contains a set of GStreamer decoder plugins for streaming decompression, together with a multi-format decoder element that automatically detects the compression format at runtime.
 
-# zstddec – GStreamer Zstandard decoder
+The project provides individual decoders for Zstandard, gzip and bzip2, as well as a `multidec` element that inspects the incoming byte stream and transparently delegates decoding to the appropriate internal decoder.
 
-This repository contains a simple GStreamer decoder plugin for Zstandard-compressed streams.
+## Overview
 
-The plugin accepts a Zstandard-compressed byte stream on its sink pad and outputs the corresponding decompressed byte stream on its source pad. It is implemented using the libzstd streaming API and is designed to work with arbitrary input buffer sizes.
+The following elements are implemented:
+
+* `zstddec`: Decoder for Zstandard-compressed streams
+* `gzipdec`: Decoder for gzip-compressed streams
+* `bzip2dec`: Decoder for bzip2-compressed streams
+* `multidec`: Multi-format decoder with automatic compression detection
 
 ## Design notes
 
-* The plugin is implemented as a custom `GstElement`, using a chain-based processing model. Incoming buffers are handled through the sink pad chain function, while control events (such as EOS and flushes) are handled through a dedicated event function.
-* Decompression is performed using the libzstd streaming API (`ZSTD_DStream`), which allows processing compressed data incrementally as it arrives, without requiring full frames or fixed-size input buffers.
-* The decompression context is created once and reused for the lifetime of the element. It is reset when required (for example on flush events) to ensure correct stream handling.
-* The plugin does not implement an explicit GStreamer state machine, as it does not manage complex resources or external state. Initialization, reset and cleanup of internal state are handled directly where needed.
+* The decoders are implemented as custom `GstElement` instances using a chain-based processing model.
+* Decompression is performed using the streaming APIs provided by the respective libraries (`libzstd`, `zlib`, `libbz2`), allowing compressed data to be processed incrementally as buffers arrive.
+* The `multidec` element is implemented as a `GstBin` with static pads and a ghost source pad. It buffers the initial input data until the compression format can be identified, then creates and connects the appropriate internal decoder.
+* Internal resources are initialized, reset or released as required, relying on GStreamer’s normal element lifecycle and event handling.
 
 ## Pads and caps
 
-* Sink pad: `application/x-zstd`
+All decoder elements expose:
+
+* Sink pad: compressed byte stream
 * Source pad: `application/octet-stream`
 
-Both pads are defined as static and with `GST_PAD_ALWAYS` availability, since the element always exposes exactly one sink pad and one source pad and does not require dynamic pad creation.
-
-The element does not attempt to interpret the decompressed data and outputs raw bytes.
+The pads are defined as static and with `GST_PAD_ALWAYS` availability, since each element always exposes exactly one sink pad and one source pad and does not require dynamic pad creation.
 
 ## Building
 
@@ -33,17 +39,20 @@ export GST_PLUGIN_PATH=$PWD/build/src
 
 ## Usage
 
-Example pipeline:
+Using a specific decoder:
 
 ```sh
 gst-launch-1.0 filesrc location=file.txt.zst ! zstddec ! filesink location=file.txt
 ```
 
-The output file should be identical to:
+Using the multi-format decoder with automatic detection:
 
 ```sh
-zstd -d file.txt.zst > file.txt
+gst-launch-1.0 filesrc location=file.txt.zst ! multidec ! filesink location=file.txt
 ```
 
----
+The output file should be identical to decompressing the input file using the corresponding command-line tool (for example `zstd -d`, `gzip -d`, or `bzip2 -d`).
 
+## License
+
+This project is licensed under the GNU Lesser General Public License (LGPL), version 2.1 or later.

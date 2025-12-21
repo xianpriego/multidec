@@ -5,12 +5,14 @@
 #include <gst/gst.h>
 #include <bzlib.h>
 
+/* Element instance structure */
 typedef struct _GstBzip2Dec {
     GstElement parent;
 
     GstPad *sinkpad;
     GstPad *srcpad;
 
+    /* bzip2 decompression state */
     bz_stream bzstream;
     gboolean initialized;
 } GstBzip2Dec;
@@ -21,6 +23,7 @@ typedef struct _GstBzip2DecClass {
 
 G_DEFINE_TYPE(GstBzip2Dec, gst_bzip2_dec, GST_TYPE_ELEMENT)
 
+/* Static pad templates: one sink and one source, always present */
 static GstStaticPadTemplate sink_template =
 GST_STATIC_PAD_TEMPLATE(
     "sink",
@@ -37,12 +40,14 @@ GST_STATIC_PAD_TEMPLATE(
     GST_STATIC_CAPS("application/octet-stream")
 );
 
+/* Decompresses input data incrementally using the bzip2 streaming API.
+ * A single input buffer may generate multiple output buffers. */
 static GstFlowReturn
 gst_bzip2_dec_process_input(GstBzip2Dec *self, GstMapInfo *in_map)
 {
     GstFlowReturn flow = GST_FLOW_OK;
 
-    self->bzstream.next_in = (char *) in_map->data;
+    self->bzstream.next_in  = (char *) in_map->data;
     self->bzstream.avail_in = in_map->size;
 
     while (self->bzstream.avail_in > 0) {
@@ -60,7 +65,7 @@ gst_bzip2_dec_process_input(GstBzip2Dec *self, GstMapInfo *in_map)
             return GST_FLOW_ERROR;
         }
 
-        self->bzstream.next_out = (char *) out_map.data;
+        self->bzstream.next_out  = (char *) out_map.data;
         self->bzstream.avail_out = out_map.size;
 
         ret = BZ2_bzDecompress(&self->bzstream);
@@ -97,11 +102,14 @@ gst_bzip2_dec_process_input(GstBzip2Dec *self, GstMapInfo *in_map)
     return flow;
 }
 
+/* Chain function: maps the incoming buffer and feeds it to the
+ * streaming bzip2 decompressor */
 static GstFlowReturn
 gst_bzip2_dec_chain(GstPad *pad,
                     GstObject *parent,
                     GstBuffer *buffer)
 {
+    (void) pad;  /* Unused */
     GstBzip2Dec *self = (GstBzip2Dec *) parent;
     GstMapInfo in_map;
     GstFlowReturn flow;
@@ -117,6 +125,8 @@ gst_bzip2_dec_chain(GstPad *pad,
     return flow;
 }
 
+/* Handle control events.
+ * FLUSH_STOP resets the decompression state to start a new stream cleanly. */
 static gboolean
 gst_bzip2_dec_sink_event(GstPad *pad,
                          GstObject *parent,
@@ -126,7 +136,10 @@ gst_bzip2_dec_sink_event(GstPad *pad,
 
     switch (GST_EVENT_TYPE(event)) {
     case GST_EVENT_FLUSH_STOP:
-        BZ2_bzDecompressInit(&self->bzstream, 0, 0);
+        if (self->initialized) {
+            BZ2_bzDecompressEnd(&self->bzstream);
+            BZ2_bzDecompressInit(&self->bzstream, 0, 0);
+        }
         return gst_pad_push_event(self->srcpad, event);
 
     case GST_EVENT_EOS:
@@ -137,12 +150,13 @@ gst_bzip2_dec_sink_event(GstPad *pad,
     }
 }
 
+/* Initialize the bzip2 decompression context */
 static gboolean
 gst_bzip2_dec_start(GstBzip2Dec *self)
 {
     self->bzstream.bzalloc = NULL;
-    self->bzstream.bzfree = NULL;
-    self->bzstream.opaque = NULL;
+    self->bzstream.bzfree  = NULL;
+    self->bzstream.opaque  = NULL;
 
     if (BZ2_bzDecompressInit(&self->bzstream, 0, 0) != BZ_OK)
         return FALSE;
@@ -151,6 +165,7 @@ gst_bzip2_dec_start(GstBzip2Dec *self)
     return TRUE;
 }
 
+/* Release decompression resources */
 static void
 gst_bzip2_dec_stop(GstBzip2Dec *self)
 {
@@ -160,10 +175,46 @@ gst_bzip2_dec_stop(GstBzip2Dec *self)
     }
 }
 
+/* Tie start/stop to the element state machine */
+static GstStateChangeReturn
+gst_bzip2_dec_change_state(GstElement *element,
+                           GstStateChange transition)
+{
+    GstBzip2Dec *self = (GstBzip2Dec *) element;
+    GstStateChangeReturn ret;
+
+    switch (transition) {
+    case GST_STATE_CHANGE_NULL_TO_READY:
+        if (!gst_bzip2_dec_start(self))
+            return GST_STATE_CHANGE_FAILURE;
+        break;
+    default:
+        break;
+    }
+
+    ret = GST_ELEMENT_CLASS(gst_bzip2_dec_parent_class)
+              ->change_state(element, transition);
+
+    if (ret == GST_STATE_CHANGE_FAILURE)
+        return ret;
+
+    switch (transition) {
+    case GST_STATE_CHANGE_READY_TO_NULL:
+        gst_bzip2_dec_stop(self);
+        break;
+    default:
+        break;
+    }
+
+    return ret;
+}
+
 static void
 gst_bzip2_dec_class_init(GstBzip2DecClass *klass)
 {
     GstElementClass *element_class = GST_ELEMENT_CLASS(klass);
+
+    element_class->change_state = gst_bzip2_dec_change_state;
 
     gst_element_class_set_static_metadata(
         element_class,
@@ -196,10 +247,9 @@ gst_bzip2_dec_init(GstBzip2Dec *self)
 
     gst_element_add_pad(GST_ELEMENT(self), self->sinkpad);
     gst_element_add_pad(GST_ELEMENT(self), self->srcpad);
-
-    gst_bzip2_dec_start(self);
 }
 
+/* Plugin entry point */
 static gboolean
 plugin_init(GstPlugin *plugin)
 {
